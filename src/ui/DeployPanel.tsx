@@ -16,18 +16,19 @@ import {
   type DeployTargetView,
   type DeviceStart,
 } from '../lib/backend';
+import { blankFields, DEFAULT_PORT, MASK, fieldsKind, fromFields, toFields, type ConnFields, type FieldsKind } from '../lib/connectionFields';
 
 export const EMPTY_TARGET: DeployTarget = { id: '', name: '', connection: '', auto: true };
 
 /** Starting points for the connection field; the user replaces the placeholder parts. */
-const TEMPLATES: { label: string; value: string; hint: string }[] = [
+const TEMPLATES: { label: string; value: string; hint: string; /** Fills the fields form instead (hosts with a user, password, folder). */ fields?: Partial<ConnFields> & { kind: FieldsKind } }[] = [
   { label: 'Prepress (free)', value: 'prepress://my-site', hint: 'Free hosting at https://my-site.prepress.digitalno.de. Names are first come, first served; this site keeps its name for as long as you publish from this site folder.' },
   { label: 'Cloudflare Pages', value: 'cfpages://ACCOUNT_ID/my-site', hint: 'Free hosting on Cloudflare at https://my-site.pages.dev (add your own domain in the Cloudflare dashboard). The project is created on the first publish; every publish is a deployment you can roll back to.' },
   { label: 'GitHub Pages', value: 'github://OWNER/my-site', hint: 'Free hosting at https://OWNER.github.io/my-site. The repository is created (public) on the first publish; each publish is a commit on its gh-pages branch. Name the repository OWNER.github.io to serve it at the root.' },
-  { label: 'SFTP', value: 'sftp://user:password@example.com/var/www/example.com', hint: 'SSH hosting. Leave out ":password" to log in with your SSH key or ssh-agent; /~/public_html = inside your home folder.' },
-  { label: 'FTPS', value: 'ftps://user:password@ftp.example.com/public_html', hint: 'Shared hosting with FTP over TLS. Paths are relative to the FTP login folder.' },
-  { label: 'S3', value: 's3://ACCESS_KEY:SECRET_KEY@my-bucket/site?region=eu-central-1', hint: 'Amazon S3 (enable static website hosting on the bucket, or put CloudFront in front).' },
-  { label: 'R2 / MinIO', value: 's3://ACCESS_KEY:SECRET_KEY@my-bucket?endpoint=https://ACCOUNT_ID.r2.cloudflarestorage.com', hint: 'Any S3-compatible storage: set endpoint= to the provider’s S3 API URL.' },
+  { label: 'SFTP', value: 'sftp://user:password@example.com/var/www/example.com', hint: 'SSH hosting. Leave out ":password" to log in with your SSH key or ssh-agent; /~/public_html = inside your home folder.', fields: { kind: 'sftp' } },
+  { label: 'FTPS', value: 'ftps://user:password@ftp.example.com/public_html', hint: 'Shared hosting with FTP over TLS. Paths are relative to the FTP login folder.', fields: { kind: 'ftps' } },
+  { label: 'S3', value: 's3://ACCESS_KEY:SECRET_KEY@my-bucket/site?region=eu-central-1', hint: 'Amazon S3 (enable static website hosting on the bucket, or put CloudFront in front).', fields: { kind: 's3' } },
+  { label: 'R2 / MinIO', value: 's3://ACCESS_KEY:SECRET_KEY@my-bucket?endpoint=https://ACCOUNT_ID.r2.cloudflarestorage.com', hint: 'Any S3-compatible storage: set endpoint= to the provider’s S3 API URL.', fields: { kind: 's3', endpoint: 'https://ACCOUNT_ID.r2.cloudflarestorage.com' } },
   { label: 'Folder', value: '~/Sites/example.com', hint: 'A folder on this computer, e.g. a local web server, or a synced folder (Dropbox, iCloud).' },
 ];
 
@@ -163,6 +164,79 @@ function AccountConnect({ provider, connection, onConnection }: { provider: Acco
   );
 }
 
+/** Hints for the fields form (the string form's hints mention string syntax). */
+const FIELDS_HINT: Record<FieldsKind, string> = {
+  sftp: 'SSH hosting. Leave the password empty to log in with your SSH key or ssh-agent.',
+  ftps: 'Shared hosting with FTP over TLS. The folder is inside your FTP login folder.',
+  ftp: 'Shared hosting over FTP. The folder is inside your FTP login folder.',
+  s3: 'Amazon S3 or any S3-compatible storage (Cloudflare R2, MinIO, DigitalOcean Spaces, Backblaze B2).',
+};
+
+/** SFTP / FTP / S3 target as separate fields; every change is written back to the connection string. */
+function ConnectionFields({ fields, onChange }: { fields: ConnFields; onChange(f: ConnFields): void }) {
+  const set = (patch: Partial<ConnFields>) => onChange({ ...fields, ...patch });
+  const input = (k: keyof ConnFields, label: string, placeholder: string, extra: { type?: string; className?: string } = {}) => (
+    <label className={`field ${extra.className ?? ''}`}>
+      <span>{label}</span>
+      <input
+        className="input"
+        type={extra.type ?? 'text'}
+        value={String(fields[k] ?? '')}
+        placeholder={placeholder}
+        spellCheck={false}
+        autoCapitalize="off"
+        autoCorrect="off"
+        autoComplete={extra.type === 'password' ? 'new-password' : 'off'}
+        // A saved secret shows as MASK: typing replaces it instead of appending to the dots.
+        onFocus={(e) => e.target.value === MASK && e.target.select()}
+        onChange={(e) => {
+          const was = String(fields[k] ?? '');
+          const v = was === MASK && e.target.value.startsWith(MASK) ? e.target.value.slice(MASK.length) : e.target.value;
+          set({ [k]: v } as Partial<ConnFields>);
+        }}
+      />
+    </label>
+  );
+  if (fields.kind === 's3') {
+    return (
+      <div className="conn-fields">
+        <div className="row nowrap">
+          {input('bucket', 'Bucket', 'my-bucket', { className: 'grow' })}
+          {input('path', 'Folder in the bucket (optional)', 'site', { className: 'grow' })}
+        </div>
+        <div className="row nowrap">
+          {input('accessKey', 'Access key', 'AKIA…', { className: 'grow' })}
+          {input('password', 'Secret key', '', { type: 'password', className: 'grow' })}
+        </div>
+        <div className="row nowrap">
+          {input('region', 'Region', 'eu-central-1 (R2: auto)', { className: 'grow' })}
+          {input('endpoint', 'Endpoint (not for Amazon S3)', 'https://ACCOUNT_ID.r2.cloudflarestorage.com', { className: 'grow2' })}
+        </div>
+      </div>
+    );
+  }
+  const ftp = fields.kind !== 'sftp';
+  return (
+    <div className="conn-fields">
+      <div className="row nowrap">
+        {input('host', 'Server', ftp ? 'ftp.example.com' : 'example.com', { className: 'grow2' })}
+        {input('port', 'Port', DEFAULT_PORT[fields.kind], { className: 'port' })}
+      </div>
+      <div className="row nowrap">
+        {input('user', 'User', 'username', { className: 'grow' })}
+        {input('password', 'Password', ftp ? '' : 'empty = SSH key', { type: 'password', className: 'grow' })}
+      </div>
+      {input('path', 'Folder on the server', ftp ? 'public_html (inside your login folder; /path for absolute)' : '/var/www/example.com, or public_html inside your home folder')}
+      {!ftp && input('key', 'Private key file (optional)', '~/.ssh/id_ed25519 (default: ssh-agent and your usual keys)')}
+      {ftp && (
+        <label className="check">
+          <input type="checkbox" checked={fields.kind === 'ftps'} onChange={(e) => set({ kind: e.target.checked ? 'ftps' : 'ftp' })} /> Encrypted (FTPS). Turn off only if your host has plain FTP.
+        </label>
+      )}
+    </div>
+  );
+}
+
 export function when(iso: string) {
   const d = new Date(iso);
   return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString();
@@ -192,6 +266,10 @@ export function TargetForm({ targets, initial, saveLabel = 'Save', cancelable = 
   const [busy, setBusy] = useState<'save' | 'test' | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const set = (patch: Partial<DeployTarget>) => setEdit((e) => ({ ...e, ...patch }));
+  /** SFTP / FTP / S3 can be entered as fields or as one connection string; both edit `connection`. */
+  const [mode, setMode] = useState<'fields' | 'string'>('fields');
+  const kind = fieldsKind(edit.connection);
+  const fields = kind && mode === 'fields' ? toFields(edit.connection) : null;
   const insecure = /^ftp:\/\//i.test(edit.connection.trim());
   const provider = providerOf(edit.connection);
   const setConnection = useRef((c: string) => setEdit((e) => ({ ...e, connection: c }))).current;
@@ -228,19 +306,41 @@ export function TargetForm({ targets, initial, saveLabel = 'Save', cancelable = 
     <div className="add-box target-form">
       <div className="row">
         {TEMPLATES.map((tp) => (
-          <button key={tp.label} className="btn small ghost" onClick={() => { set({ connection: fill(tp.value) }); setHint(fill(tp.hint)); setMsg(null); }}>{tp.label}</button>
+          <button
+            key={tp.label}
+            className="btn small ghost"
+            onClick={() => {
+              const asFields = tp.fields && mode === 'fields';
+              set({ connection: asFields ? fromFields({ ...blankFields(tp.fields!.kind), ...tp.fields }) : fill(tp.value) });
+              setHint(asFields ? FIELDS_HINT[tp.fields!.kind] : fill(tp.hint));
+              setMsg(null);
+            }}
+          >
+            {tp.label}
+          </button>
         ))}
       </div>
-      <input
-        className="input mono"
-        placeholder="prepress://my-site · cfpages://… · github://… · sftp://user:password@host/path · ftps://… · s3://KEY:SECRET@bucket/prefix · /folder"
-        value={edit.connection}
-        spellCheck={false}
-        autoCapitalize="off"
-        autoCorrect="off"
-        onChange={(e) => set({ connection: e.target.value })}
-        aria-label="Connection"
-      />
+      {kind && (
+        <div className="seg conn-mode" role="group" aria-label="How to enter the connection">
+          <button aria-pressed={!!fields} onClick={() => { setMode('fields'); setHint(FIELDS_HINT[kind]); }}>Fields</button>
+          <button aria-pressed={!fields} onClick={() => { setMode('string'); setHint(null); }}>Connection string</button>
+        </div>
+      )}
+      {fields ? (
+        <ConnectionFields fields={fields} onChange={(f) => set({ connection: fromFields(f) })} />
+      ) : (
+        <input
+          className="input mono"
+          placeholder="prepress://my-site · cfpages://… · github://… · sftp://user:password@host/path · ftps://… · s3://KEY:SECRET@bucket/prefix · /folder"
+          value={edit.connection}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          onChange={(e) => set({ connection: e.target.value })}
+          aria-label="Connection"
+        />
+      )}
+      {kind && mode === 'fields' && !fields && <p className="deploy-status bad">This connection string can’t be split into fields. Fix it here, or start over with a template above.</p>}
       {hint && <p className="hint">{hint}</p>}
       {provider && <AccountConnect provider={provider} connection={edit.connection} onConnection={setConnection} />}
       {insecure && <p className="deploy-status bad">ftp:// sends the password unencrypted. Prefer ftps:// or sftp://.</p>}
